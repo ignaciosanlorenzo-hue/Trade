@@ -196,7 +196,7 @@ function chooseCoin(id,s){
  $("pair").value=id;setSide(s);loadMarket();
 }
 async function backtest(){
- $("btStatus").textContent="Descargando histórico…";
+ $("btStatus").textContent="Descargando velas históricas…";
  $("btResult").innerHTML="";
  try{
   const id=$("pair").value,now=Math.floor(Date.now()/1000),from=now-72*3600,all=[];
@@ -206,35 +206,62 @@ async function backtest(){
    all.push(...await get(url));
   }
   const map=new Map(all.map(x=>[x[0],x]));
-  const c=[...map.values()].sort((a,b)=>a[0]-b[0]).map(x=>({lo:+x[1],hi:+x[2],op:+x[3],cl:+x[4]}));
-  if(c.length<60)throw Error("Histórico insuficiente");
-  const a=c.map(x=>x.cl),cap=Math.max(10,+$("capital").value||600),fee=Math.max(0,+$("fee").value||0)/100;
-  let trades=[],pos=null;
-  function close(px){
-   const gross=cap*(pos.side==="LONG"?1:-1)*(px-pos.entry)/pos.entry;
-   trades.push(gross-cap*fee*2);pos=null;
+  let c=[...map.values()].sort((a,b)=>a[0]-b[0]).map(x=>({time:+x[0],lo:+x[1],hi:+x[2],op:+x[3],cl:+x[4]}));
+  c=c.slice(0,-1); // excluir la vela aún abierta
+  if(c.length<100)throw Error("Histórico insuficiente ("+c.length+" velas cerradas).");
+  const closes=c.map(x=>x.cl),cap=Math.max(10,+$("capital").value||600);
+  const fee=Math.max(0,Number($("fee").value)||0)/100;
+  const slip=0.0005; // 0,05% estimado por lado
+  const trades=[];let pos=null;
+  function closeTrade(px,reason){
+   const direction=pos.side==="LONG"?1:-1;
+   const gross=cap*direction*(px-pos.entry)/pos.entry;
+   const costs=cap*fee*2+cap*slip*2;
+   trades.push({side:pos.side,net:gross-costs,gross,costs,reason});pos=null;
   }
-  for(let i=25;i<c.length-1;i++){
-   const f=ema(a.slice(0,i+1),9),m=ema(a.slice(0,i+1),21),v=rsi(a.slice(0,i+1));
-   const sig=f>m&&v>=52&&v<70?"LONG":f<m&&v<=48&&v>30?"SHORT":"WAIT";
-   const z=c[i],n=c[i+1];
+  for(let i=30;i<c.length-1;i++){
+   const prev=closes.slice(0,i),cur=closes.slice(0,i+1);
+   const fastPrev=ema(prev,9),slowPrev=ema(prev,21),fastNow=ema(cur,9),slowNow=ema(cur,21),momentum=rsi(cur);
+   const up=fastPrev<=slowPrev&&fastNow>slowNow&&momentum>=50&&momentum<70;
+   const down=fastPrev>=slowPrev&&fastNow<slowNow&&momentum<=50&&momentum>30;
+   const signal=up?"LONG":down?"SHORT":"WAIT",bar=c[i],next=c[i+1];
    if(pos){
-    const stop=pos.side==="LONG"?z.lo<=pos.stop:z.hi>=pos.stop;
-    const target=pos.side==="LONG"?z.hi>=pos.target:z.lo<=pos.target;
-    if(stop)close(pos.stop);
-    else if(target)close(pos.target);
-    else if(sig!=="WAIT"&&sig!==pos.side)close(z.cl);
-    else if(i-pos.i>=12)close(z.cl);
+    let stopHit=false,targetHit=false,exitPrice=0;
+    if(pos.side==="LONG"){
+     stopHit=bar.lo<=pos.stop;targetHit=bar.hi>=pos.target;
+     if(stopHit)exitPrice=bar.op<pos.stop?bar.op:pos.stop;else if(targetHit)exitPrice=pos.target;
+    }else{
+     stopHit=bar.hi>=pos.stop;targetHit=bar.lo<=pos.target;
+     if(stopHit)exitPrice=bar.op>pos.stop?bar.op:pos.stop;else if(targetHit)exitPrice=pos.target;
+    }
+    if(stopHit)closeTrade(exitPrice,"STOP"); // prioridad conservadora si stop y objetivo coinciden
+    else if(targetHit)closeTrade(exitPrice,"OBJETIVO");
+    else if(signal!=="WAIT"&&signal!==pos.side)closeTrade(bar.cl,"GIRO");
+    else if(i-pos.entryIndex>=12)closeTrade(bar.cl,"TIEMPO");
    }
-   if(!pos&&sig!=="WAIT")pos={side:sig,entry:n.op,stop:n.op*(sig==="LONG"?.994:1.006),target:n.op*(sig==="LONG"?1.01:.99),i:i+1};
+   if(!pos&&signal!=="WAIT"){
+    const entry=next.op;
+    pos={side:signal,entry,stop:entry*(signal==="LONG"?0.994:1.006),target:entry*(signal==="LONG"?1.01:0.99),entryIndex:i+1};
+   }
   }
-  if(pos)close(c[c.length-1].cl);
-  const net=trades.reduce((a,b)=>a+b,0),wins=trades.filter(x=>x>0),loss=trades.filter(x=>x<=0);
-  const gp=wins.reduce((a,b)=>a+b,0),gl=Math.abs(loss.reduce((a,b)=>a+b,0));
-  $("btStatus").textContent="Backtest completado · "+c.length+" velas";
-  $("btResult").innerHTML='<div class="grid"><div class="metric"><label>Resultado neto</label><strong class="'+(net>=0?"positive":"negative")+'">'+eur(net)+'</strong></div><div class="metric"><label>Operaciones</label><strong>'+trades.length+'</strong></div><div class="metric"><label>Acierto</label><strong>'+(trades.length?100*wins.length/trades.length:0).toFixed(1)+'%</strong></div><div class="metric"><label>Profit factor</label><strong>'+(gl?(gp/gl).toFixed(2):"—")+'</strong></div></div><div class="small">Incluye la comisión estimada. No incluye spread ni deslizamiento.</div>';
+  if(pos)closeTrade(c[c.length-1].cl,"CIERRE");
+  const net=trades.reduce((s,t)=>s+t.net,0),gross=trades.reduce((s,t)=>s+t.gross,0),costs=trades.reduce((s,t)=>s+t.costs,0);
+  const wins=trades.filter(t=>t.net>0),losses=trades.filter(t=>t.net<0),gp=wins.reduce((s,t)=>s+t.net,0),gl=Math.abs(losses.reduce((s,t)=>s+t.net,0));
+  const longs=trades.filter(t=>t.side==="LONG"),shorts=trades.filter(t=>t.side==="SHORT");
+  const pf=gl>0?(gp/gl).toFixed(2):(gp>0?"∞":"—"),hit=trades.length?((wins.length/trades.length)*100).toFixed(1)+"%":"—";
+  const longNet=longs.reduce((s,t)=>s+t.net,0),shortNet=shorts.reduce((s,t)=>s+t.net,0);
+  $("btStatus").textContent="Backtest completado · "+c.length+" velas cerradas · 5 min · "+id;
+  $("btResult").innerHTML='<div class="grid">'+
+   '<div class="metric"><label>Resultado neto</label><strong class="'+(net>=0?"positive":"negative")+'">'+eur(net)+'</strong></div>'+
+   '<div class="metric"><label>Operaciones cerradas</label><strong>'+trades.length+'</strong></div>'+
+   '<div class="metric"><label>Acierto neto</label><strong>'+hit+'</strong></div><div class="metric"><label>Profit factor</label><strong>'+pf+'</strong></div>'+
+   '<div class="metric"><label>Resultado bruto</label><strong>'+eur(gross)+'</strong></div><div class="metric"><label>Costes estimados</label><strong>'+eur(costs)+'</strong></div>'+
+   '<div class="metric"><label>LONG · neto</label><strong class="'+(longNet>=0?"positive":"negative")+'">'+eur(longNet)+' ('+longs.length+')</strong></div>'+
+   '<div class="metric"><label>SHORT · neto</label><strong class="'+(shortNet>=0?"positive":"negative")+'">'+eur(shortNet)+' ('+shorts.length+')</strong></div></div>'+
+   '<div class="small" style="line-height:1.5;margin-top:10px">Cruce nuevo EMA 9/21 + filtro RSI; entrada en apertura de la vela siguiente; stop 0,6%; objetivo 1%; máximo 1 hora. Comisión configurada ('+(fee*100).toFixed(2)+'% por lado) y deslizamiento supuesto 0,05% por lado. Si stop y objetivo coinciden en una vela, se contabiliza primero el stop. No incluye profundidad real del libro ni garantiza ejecución.</div>';
  }catch(e){$("btStatus").textContent="No se pudo completar: "+e.message;}
 }
+
 function paper(){
  if(!price){$("paperStatus").textContent="Carga primero el mercado.";return;}
  const d=document.createElement("div");d.className="item";
