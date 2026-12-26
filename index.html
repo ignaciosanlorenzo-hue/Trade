@@ -1,1 +1,254 @@
 
+
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Trading Desk</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f3f5f7;color:#17202b;font:15px -apple-system,BlinkMacSystemFont,Arial}
+main{max-width:520px;margin:auto;padding:18px 15px 40px}
+header,.row{display:flex;justify-content:space-between;align-items:center;gap:10px}
+header{margin-bottom:25px;font-weight:800}
+.blue{color:#1652f0}
+h1{font-size:27px;margin:0 0 5px}
+.muted,.small{color:#758293;font-size:12px}
+.card{background:white;border:1px solid #e5eaf0;border-radius:16px;padding:16px;margin:12px 0}
+.section{font-size:18px;font-weight:800;margin:23px 2px 8px}
+label,.eyebrow{font-size:11px;color:#758293;font-weight:700}
+select,input{width:100%;padding:12px;border:1px solid #e0e5eb;border-radius:10px;background:white;font-size:15px;margin-top:7px}
+.price{font-size:30px;font-weight:800;margin:12px 0}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin-top:13px}
+.metric{background:#f6f8fa;padding:12px;border-radius:10px}
+.metric label{display:block;margin-bottom:6px}
+.metric strong{font-size:14px}
+button{border:0;border-radius:10px;padding:13px;font-weight:750;font-size:13px;cursor:pointer}
+.primary{background:#1652f0;color:white}
+.secondary{background:#edf0f4;color:#344054}
+.wide{width:100%;margin-top:12px}
+.toggle{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0}
+.toggle button{background:#edf0f4;color:#344054}
+.long.active{background:#e5f5ed;color:#138a62}
+.short.active{background:#ffeded;color:#c94c4c}
+.positive{color:#138a62}.negative{color:#c94c4c}
+.item{padding:12px 0;border-bottom:1px solid #edf0f4;font-size:13px}
+.note{background:#fff8e8;color:#795b1a;padding:12px;border-radius:10px;font-size:11px;line-height:1.5;margin-top:15px}
+</style>
+</head>
+<body>
+<main>
+<header><span>AI <span class="blue">TRADING</span> DESK</span><span id="status" class="positive">● INICIANDO</span></header>
+<h1>Intraday Trading</h1>
+<div class="muted">Coinbase · Long & Short · Simulación</div>
+
+<div class="card">
+<label>SELECCIONAR CRIPTOMONEDA</label>
+<select id="pair"><option value="BTC-EUR">BTC / EUR</option><option value="ETH-EUR">ETH / EUR</option><option value="SOL-EUR">SOL / EUR</option></select>
+<div class="price" id="price">—</div>
+<div class="muted" id="updated">Esperando cotización…</div>
+<div class="grid">
+<div class="metric"><label>EMA 9</label><strong id="ema9">—</strong></div>
+<div class="metric"><label>EMA 21</label><strong id="ema21">—</strong></div>
+<div class="metric"><label>RSI 14</label><strong id="rsi">—</strong></div>
+<div class="metric"><label>SEÑAL</label><strong id="signal">—</strong></div>
+</div>
+<button class="secondary wide" onclick="loadMarket()">Actualizar mercado</button>
+</div>
+
+<div class="section">Radar de mercado</div>
+<div class="card">
+<div class="row"><b id="radarTitle">Buscando monedas…</b><button class="secondary" onclick="scan()">Escanear</button></div>
+<div id="radar" class="small">Buscando oportunidades entre los pares EUR disponibles.</div>
+</div>
+
+<div class="section">Backtest histórico</div>
+<div class="card">
+<div class="grid">
+<div><label>Capital por operación (€)</label><input id="capital" type="number" value="600"></div>
+<div><label>Comisión por lado (%)</label><input id="fee" type="number" value="0.60" step="0.05"></div>
+</div>
+<button class="primary wide" onclick="backtest()">Ejecutar backtest 72 h</button>
+<div id="btStatus" class="small">Selecciona una moneda para empezar.</div>
+<div id="btResult"></div>
+</div>
+
+<div class="section">Simulador de operación</div>
+<div class="card">
+<label>DIRECCIÓN</label>
+<div class="toggle">
+<button id="long" class="long active" onclick="setSide('LONG')">LONG · SUBIDA</button>
+<button id="short" class="short" onclick="setSide('SHORT')">SHORT · BAJADA</button>
+</div>
+<div class="grid">
+<div class="metric"><label>Entrada</label><strong id="entry">—</strong></div>
+<div class="metric"><label>Stop 0,6%</label><strong id="stop">—</strong></div>
+<div class="metric"><label>Objetivo 1%</label><strong id="target">—</strong></div>
+<div class="metric"><label>Riesgo estimado</label><strong id="risk">—</strong></div>
+</div>
+<button class="secondary wide" onclick="paper()">Registrar operación simulada</button>
+<div id="paperStatus" class="small">No se envían órdenes a Coinbase.</div>
+</div>
+
+<div class="section">Historial de pruebas</div>
+<div class="card" id="history">Sin operaciones registradas.</div>
+
+<div class="note">Prototipo experimental. Los indicadores son reglas técnicas, no inteligencia artificial ni recomendaciones. Las posiciones SHORT son simuladas: no se venden activos prestados ni se opera con apalancamiento. No hay acceso a tu cuenta ni ejecución de órdenes. El backtest no garantiza resultados futuros.</div>
+</main>
+
+<script>
+const $=id=>document.getElementById(id);
+let price=0,side="LONG",products=[];
+const eur=n=>new Intl.NumberFormat("es-ES",{style:"currency",currency:"EUR",maximumFractionDigits:5}).format(n);
+async function get(url){
+ const r=await fetch(url);
+ if(!r.ok)throw Error("Error HTTP "+r.status);
+ return r.json();
+}
+function ema(a,p){
+ if(a.length<p)return 0;
+ let k=2/(p+1),v=a.slice(0,p).reduce((x,y)=>x+y,0)/p;
+ for(let i=p;i<a.length;i++)v=a[i]*k+v*(1-k);
+ return v;
+}
+function rsi(a,p=14){
+ if(a.length<=p)return 0;
+ let g=0,l=0;
+ for(let i=a.length-p;i<a.length;i++){
+  let d=a[i]-a[i-1];
+  if(d>0)g+=d;else l-=d;
+ }
+ return l===0?100:100-100/(1+(g/p)/(l/p));
+}
+function setSide(s){
+ side=s;
+ $("long").classList.toggle("active",s==="LONG");
+ $("short").classList.toggle("active",s==="SHORT");
+ calc();
+}
+function calc(){
+ if(!price)return;
+ let cap=+$("capital").value||600;
+ $("entry").textContent=eur(price);
+ $("stop").textContent=eur(price*(side==="LONG"?.994:1.006));
+ $("target").textContent=eur(price*(side==="LONG"?1.01:.99));
+ $("risk").textContent=eur(cap*.006);
+}
+async function loadMarket(){
+ try{
+  $("status").textContent="● ACTUALIZANDO";
+  const id=$("pair").value;
+  const [t,c]=await Promise.all([
+   get("https://api.exchange.coinbase.com/products/"+id+"/ticker"),
+   get("https://api.exchange.coinbase.com/products/"+id+"/candles?granularity=300")
+  ]);
+  price=+t.price;
+  const a=c.sort((x,y)=>x[0]-y[0]).map(x=>+x[4]);
+  const f=ema(a,9),m=ema(a,21),v=rsi(a);
+  $("price").textContent=eur(price);
+  $("ema9").textContent=eur(f);
+  $("ema21").textContent=eur(m);
+  $("rsi").textContent=v.toFixed(1);
+  $("signal").textContent=f>m&&v>=52&&v<70?"LONG":f<m&&v<=48&&v>30?"SHORT":"ESPERAR";
+  $("updated").textContent="Actualizado "+new Date().toLocaleTimeString("es-ES");
+  $("status").textContent="● DATOS RECIBIDOS";
+  calc();
+ }catch(e){
+  $("status").textContent="● ERROR";
+  $("updated").textContent="No se pudo conectar: "+e.message;
+ }
+}
+async function discover(){
+ const all=await get("https://api.exchange.coinbase.com/products");
+ products=all.filter(p=>p.quote_currency==="EUR"&&p.status==="online"&&!p.trading_disabled&&!p.cancel_only&&!p.limit_only);
+ const old=$("pair").value;
+ $("pair").innerHTML="";
+ products.sort((a,b)=>a.base_currency.localeCompare(b.base_currency)).forEach(p=>{
+  const o=document.createElement("option");
+  o.value=p.id;o.textContent=p.base_currency+" / EUR";
+  $("pair").add(o);
+ });
+ $("pair").value=products.some(p=>p.id===old)?old:"BTC-EUR";
+ $("radarTitle").textContent=products.length+" pares EUR disponibles";
+}
+async function scan(){
+ $("radar").textContent="Analizando mercados…";
+ try{
+  if(!products.length)await discover();
+  const top=products.slice(0,30);
+  const rows=await Promise.all(top.map(async p=>{
+   try{
+    const c=await get("https://api.exchange.coinbase.com/products/"+p.id+"/candles?granularity=300");
+    const a=c.sort((x,y)=>x[0]-y[0]).map(x=>+x[4]);
+    const f=ema(a,9),m=ema(a,21),v=rsi(a);
+    const sig=f>m&&v>=52&&v<70?"LONG":f<m&&v<=48&&v>30?"SHORT":"WAIT";
+    return {id:p.id,base:p.base_currency,v,sig};
+   }catch(e){return null;}
+  }));
+  const found=rows.filter(x=>x&&x.sig!=="WAIT");
+  $("radar").innerHTML=found.length?found.slice(0,15).map(x=>
+   '<div class="item"><b>'+x.base+'/EUR</b> · <b class="'+(x.sig==="LONG"?"positive":"negative")+'">'+x.sig+'</b> · RSI '+x.v.toFixed(1)+' <button class="secondary" onclick="chooseCoin(\''+x.id+'\',\''+x.sig+'\')">Ver</button></div>'
+  ).join(""):"No hay señales preliminares. El sistema recomienda esperar.";
+ }catch(e){$("radar").textContent="Error en el radar: "+e.message;}
+}
+function chooseCoin(id,s){
+ $("pair").value=id;setSide(s);loadMarket();
+}
+async function backtest(){
+ $("btStatus").textContent="Descargando histórico…";
+ $("btResult").innerHTML="";
+ try{
+  const id=$("pair").value,now=Math.floor(Date.now()/1000),from=now-72*3600,all=[];
+  for(let t=from;t<now;t+=300*250){
+   const end=Math.min(t+300*250,now);
+   const url="https://api.exchange.coinbase.com/products/"+id+"/candles?granularity=300&start="+encodeURIComponent(new Date(t*1000).toISOString())+"&end="+encodeURIComponent(new Date(end*1000).toISOString());
+   all.push(...await get(url));
+  }
+  const map=new Map(all.map(x=>[x[0],x]));
+  const c=[...map.values()].sort((a,b)=>a[0]-b[0]).map(x=>({lo:+x[1],hi:+x[2],op:+x[3],cl:+x[4]}));
+  if(c.length<60)throw Error("Histórico insuficiente");
+  const a=c.map(x=>x.cl),cap=Math.max(10,+$("capital").value||600),fee=Math.max(0,+$("fee").value||0)/100;
+  let trades=[],pos=null;
+  function close(px){
+   const gross=cap*(pos.side==="LONG"?1:-1)*(px-pos.entry)/pos.entry;
+   trades.push(gross-cap*fee*2);pos=null;
+  }
+  for(let i=25;i<c.length-1;i++){
+   const f=ema(a.slice(0,i+1),9),m=ema(a.slice(0,i+1),21),v=rsi(a.slice(0,i+1));
+   const sig=f>m&&v>=52&&v<70?"LONG":f<m&&v<=48&&v>30?"SHORT":"WAIT";
+   const z=c[i],n=c[i+1];
+   if(pos){
+    const stop=pos.side==="LONG"?z.lo<=pos.stop:z.hi>=pos.stop;
+    const target=pos.side==="LONG"?z.hi>=pos.target:z.lo<=pos.target;
+    if(stop)close(pos.stop);
+    else if(target)close(pos.target);
+    else if(sig!=="WAIT"&&sig!==pos.side)close(z.cl);
+    else if(i-pos.i>=12)close(z.cl);
+   }
+   if(!pos&&sig!=="WAIT")pos={side:sig,entry:n.op,stop:n.op*(sig==="LONG"?.994:1.006),target:n.op*(sig==="LONG"?1.01:.99),i:i+1};
+  }
+  if(pos)close(c[c.length-1].cl);
+  const net=trades.reduce((a,b)=>a+b,0),wins=trades.filter(x=>x>0),loss=trades.filter(x=>x<=0);
+  const gp=wins.reduce((a,b)=>a+b,0),gl=Math.abs(loss.reduce((a,b)=>a+b,0));
+  $("btStatus").textContent="Backtest completado · "+c.length+" velas";
+  $("btResult").innerHTML='<div class="grid"><div class="metric"><label>Resultado neto</label><strong class="'+(net>=0?"positive":"negative")+'">'+eur(net)+'</strong></div><div class="metric"><label>Operaciones</label><strong>'+trades.length+'</strong></div><div class="metric"><label>Acierto</label><strong>'+(trades.length?100*wins.length/trades.length:0).toFixed(1)+'%</strong></div><div class="metric"><label>Profit factor</label><strong>'+(gl?(gp/gl).toFixed(2):"—")+'</strong></div></div><div class="small">Incluye la comisión estimada. No incluye spread ni deslizamiento.</div>';
+ }catch(e){$("btStatus").textContent="No se pudo completar: "+e.message;}
+}
+function paper(){
+ if(!price){$("paperStatus").textContent="Carga primero el mercado.";return;}
+ const d=document.createElement("div");d.className="item";
+ d.textContent=$("pair").value+" · "+side+" · "+eur(price)+" · "+new Date().toLocaleTimeString("es-ES");
+ $("history").prepend(d);$("paperStatus").textContent="Registrado en simulación. No se envió ninguna orden.";
+}
+$("pair").addEventListener("change",loadMarket);
+$("capital").addEventListener("input",calc);
+(async()=>{
+ try{await discover();}catch(e){$("radarTitle").textContent="Catálogo no disponible; BTC/ETH/SOL como alternativa";}
+ await loadMarket();await scan();
+})();
+setInterval(()=>{if(!document.hidden)loadMarket();},60000);
+setInterval(()=>{if(!document.hidden)scan();},300000);
+</script>
+</body>
+</html>
